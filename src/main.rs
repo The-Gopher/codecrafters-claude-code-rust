@@ -31,15 +31,38 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     #[allow(unused_variables)]
     let response: Value = client
         .chat()
-        .create_byot(json!({
-            "messages": [
-                {
-                    "role": "user",
-                    "content": args.prompt
+        .create_byot(json!(
+        {
+          "messages": [
+            {
+              "role": "user",
+              "content": args.prompt
+            }
+          ],
+          "tools": [
+            {
+              "type": "function",
+              "function": {
+                "name": "Read",
+                "description": "Read and return the contents of a file",
+                "parameters": {
+                  "type": "object",
+                  "properties": {
+                    "file_path": {
+                      "type": "string",
+                      "description": "The path to the file to read"
+                    }
+                  },
+                  "required": [
+                    "file_path"
+                  ]
                 }
-            ],
-            "model": "anthropic/claude-haiku-4.5",
-        }))
+              }
+            }
+          ],
+          "model": "anthropic/claude-haiku-4.5",
+        }
+        ))
         .await?;
 
     // You can use print statements as follows for debugging, they'll be visible when running tests.

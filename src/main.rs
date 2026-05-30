@@ -1,8 +1,9 @@
+use async_openai::Chat;
 use async_openai::types::chat::{
     ChatChoice, ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
-    ChatCompletionRequestMessage, ChatCompletionRequestUserMessage,
-    ChatCompletionRequestUserMessageContent, ChatCompletionTool, ChatCompletionTools,
-    CreateChatCompletionRequest, FunctionObject,
+    ChatCompletionRequestAssistantMessage, ChatCompletionRequestMessage,
+    ChatCompletionRequestUserMessage, ChatCompletionRequestUserMessageContent, ChatCompletionTool,
+    ChatCompletionTools, CreateChatCompletionRequest, FunctionObject,
 };
 use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
@@ -70,35 +71,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let args = Args::parse();
 
-    let base_url = env::var("OPENROUTER_BASE_URL")
-        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
-
-    let api_key = env::var("OPENROUTER_API_KEY").unwrap_or_else(|_| {
-        eprintln!("OPENROUTER_API_KEY is not set");
-        process::exit(1);
-    });
-
-    let config = OpenAIConfig::new()
-        .with_api_base(base_url)
-        .with_api_key(api_key);
-
-    let is_local = std::env::var("IS_LOCAL")
-        .map(|local| local == "true")
-        .unwrap_or(false);
-    let model = if is_local {
-        "z-ai/glm-4.5-air:free"
-    } else {
-        "anthropic/claude-haiku-4.5"
-    };
-
-    let client = Client::with_config(config);
+    let client = _get_client();
 
     let user_message = ChatCompletionRequestUserMessage {
         content: ChatCompletionRequestUserMessageContent::Text(args.prompt.clone()),
         name: None,
     };
 
-    let messages: Vec<ChatCompletionRequestMessage> =
+    let conversation: Vec<ChatCompletionRequestMessage> =
         vec![ChatCompletionRequestMessage::User(user_message)];
     let read_tool = ChatCompletionTools::Function(ChatCompletionTool {
         function: FunctionObject {
@@ -123,25 +103,72 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         },
     });
 
+    let response = _query_assistant(&client, vec![read_tool], conversation.clone()).await?;
+    eprintln!("{}", serde_json::to_string(&response)?);
+
+    let conversation2 = conversation
+        .clone()
+        .push(ChatCompletionRequestMessage::Assistant(
+            ChatCompletionRequestAssistantMessage {
+                tool_calls: response.message.tool_calls.clone(),
+                ..Default::default()
+            },
+        ));
+    eprintln!("{}", serde_json::to_string(&conversation2)?);
+
+    // You can use print statements as follows for debugging, they'll be visible when running tests.
+    eprintln!("Logs from your program will appear here!");
+
+    handle_choice(&response);
+
+    // TODO: Uncomment the lines below to pass the first stage
+    if let Some(content) = response.message.content.as_ref() {
+        println!("{}", content);
+    }
+
+    Ok(())
+}
+
+fn _get_client() -> Client<OpenAIConfig> {
+    let base_url = env::var("OPENROUTER_BASE_URL")
+        .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
+
+    let api_key = env::var("OPENROUTER_API_KEY").unwrap_or_else(|_| {
+        eprintln!("OPENROUTER_API_KEY is not set");
+        process::exit(1);
+    });
+
+    Client::with_config(
+        OpenAIConfig::new()
+            .with_api_base(base_url)
+            .with_api_key(api_key),
+    )
+}
+
+async fn _query_assistant(
+    client: &Client<OpenAIConfig>,
+    tools: Vec<ChatCompletionTools>,
+    conversation: Vec<ChatCompletionRequestMessage>,
+) -> Result<ChatChoice, Box<dyn std::error::Error>> {
+    let is_local = std::env::var("IS_LOCAL")
+        .map(|local| local == "true")
+        .unwrap_or(false);
+
+    let model = if is_local {
+        "z-ai/glm-4.5-air:free"
+    } else {
+        "anthropic/claude-haiku-4.5"
+    };
+
     let chat_request = CreateChatCompletionRequest {
         model: model.to_string(),
-        messages,
-        tools: Some(vec![read_tool]),
+        messages: conversation.clone(),
+        tools: Some(tools),
 
         ..Default::default()
     };
 
     let response = client.chat().create(chat_request).await?;
 
-    // You can use print statements as follows for debugging, they'll be visible when running tests.
-    eprintln!("Logs from your program will appear here!");
-
-    response.choices.iter().for_each(handle_choice);
-
-    // TODO: Uncomment the lines below to pass the first stage
-    if let Some(content) = response.choices[0].message.content.as_ref() {
-        println!("{}", content);
-    }
-
-    Ok(())
+    Ok(response.choices[0].clone())
 }

@@ -1,8 +1,14 @@
+use async_openai::types::chat::{
+    ChatChoice, ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
+    ChatCompletionRequestMessage, ChatCompletionRequestUserMessage,
+    ChatCompletionRequestUserMessageContent, ChatCompletionTool, ChatCompletionTools,
+    CreateChatCompletionRequest, FunctionObject,
+};
 use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
 use serde_json::{Value, json};
 use std::fs::File;
-use std::io::{Read};
+use std::io::Read;
 use std::{env, process};
 
 #[derive(Parser)]
@@ -29,29 +35,33 @@ fn handle_read_function_call(arguments: &Value) {
     }
 }
 
-fn handle_function_tool_call(tool_call: &Value) {
-    let name = tool_call["function"]["name"].as_str().unwrap_or("unknown");
-    let arguments = tool_call["function"]["arguments"].as_str().unwrap_or("{}");
-    if name == "Read" {
+fn handle_function_tool_call(tool_call: &ChatCompletionMessageToolCall) {
+    let arguments = tool_call.function.arguments.as_str();
+    if tool_call.function.name == "Read" {
         let args_json: Value = serde_json::from_str(arguments).unwrap_or(json!({}));
         handle_read_function_call(&args_json);
     } else {
-        eprintln!("Unknown function tool call: {}", name);
+        eprintln!("Unknown function tool call: {}", tool_call.function.name);
     }
 }
 
-fn handle_tool_call(tool_call: &Value) {
-    if tool_call["type"] == "function" {
-        handle_function_tool_call(tool_call);
+fn handle_tool_call(tool_call: &ChatCompletionMessageToolCalls) {
+    match tool_call {
+        ChatCompletionMessageToolCalls::Function(func_call) => handle_function_tool_call(func_call),
+        // Handle other tool types here if needed
+        _ => eprintln!("Unsupported tool call type"),
     }
 }
 
-fn handle_choice(choice: &Value) {
-    choice["message"]["tool_calls"]
-        .as_array()
-        .unwrap_or(&vec![])
-        .iter()
-        .for_each(handle_tool_call);
+fn handle_choice(choice: &ChatChoice) {
+    match &choice.message.content {
+        Some(content) => println!("{}", content),
+        None => eprintln!("No content in choice"),
+    }
+    match &choice.message.tool_calls {
+        Some(tool_calls) => tool_calls.iter().for_each(handle_tool_call),
+        None => eprintln!("No tool calls in choice"),
+    }
 }
 
 #[tokio::main]
@@ -83,24 +93,19 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let client = Client::with_config(config);
 
-    #[allow(unused_variables)]
-    let response: Value = client
-        .chat()
-        .create_byot(json!(
-        {
-          "messages": [
-            {
-              "role": "user",
-              "content": args.prompt
-            }
-          ],
-          "tools": [
-            {
-              "type": "function",
-              "function": {
-                "name": "Read",
-                "description": "Read and return the contents of a file",
-                "parameters": {
+    let user_message = ChatCompletionRequestUserMessage {
+        content: ChatCompletionRequestUserMessageContent::Text(args.prompt.clone()),
+        name: None,
+    };
+
+    let messages: Vec<ChatCompletionRequestMessage> =
+        vec![ChatCompletionRequestMessage::User(user_message)];
+    let read_tool = ChatCompletionTools::Function(ChatCompletionTool {
+        function: FunctionObject {
+            name: "Read".to_owned(),
+            description: Some("Read and return the contents of a file".to_string()),
+            parameters: json!(
+                {
                   "type": "object",
                   "properties": {
                     "file_path": {
@@ -112,25 +117,29 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                     "file_path"
                   ]
                 }
-              }
-            }
-          ],
-          "model": model,
-        }
-        ))
-        .await?;
+            )
+            .into(),
+            strict: None,
+        },
+    });
+
+    let chat_request = CreateChatCompletionRequest {
+        model: model.to_string(),
+        messages,
+        tools: Some(vec![read_tool]),
+
+        ..Default::default()
+    };
+
+    let response = client.chat().create(chat_request).await?;
 
     // You can use print statements as follows for debugging, they'll be visible when running tests.
     eprintln!("Logs from your program will appear here!");
 
-    response["choices"]
-        .as_array()
-        .unwrap_or(&vec![])
-        .iter()
-        .for_each(handle_choice);
+    response.choices.iter().for_each(handle_choice);
 
     // TODO: Uncomment the lines below to pass the first stage
-    if let Some(content) = response["choices"][0]["message"]["content"].as_str() {
+    if let Some(content) = response.choices[0].message.content.as_ref() {
         println!("{}", content);
     }
 

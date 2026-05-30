@@ -1,15 +1,12 @@
-use async_openai::types::chat::{
-    ChatChoice, ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
-    ChatCompletionRequestAssistantMessage, ChatCompletionRequestMessage,
-    ChatCompletionRequestUserMessage, ChatCompletionRequestUserMessageContent, ChatCompletionTool,
-    ChatCompletionTools, CreateChatCompletionRequest, FunctionObject,
-};
+use async_openai::types::chat::*;
 use async_openai::{Client, config::OpenAIConfig};
 use clap::Parser;
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Read;
 use std::{env, process};
+extern crate colored;
+use colored::Colorize;
 
 #[derive(Parser)]
 #[command(author, version, about)]
@@ -18,50 +15,69 @@ struct Args {
     prompt: String,
 }
 
-fn handle_read_function_call(arguments: &Value) {
-    let file_path = arguments["file_path"].as_str().unwrap_or("unknown");
+fn process_read_function(arguments: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let args_json: Value = serde_json::from_str(arguments)?;
+    let file_path = args_json["file_path"].as_str().unwrap_or("unknown");
     match File::open(file_path) {
         Ok(mut f) => {
             let mut contents = String::new();
             if let Err(e) = f.read_to_string(&mut contents) {
-                eprintln!("Error reading file {}: {}", file_path, e);
+                eprintln!(
+                    "{}",
+                    format!("Error reading file {}: {}", file_path, e).red()
+                );
+                Err(Box::new(e))
             } else {
-                println!("{}", contents);
+                Ok(contents)
             }
         }
         Err(e) => {
-            eprintln!("Error opening file {}: {}", file_path, e);
+            eprintln!(
+                "{}",
+                format!("Error opening file {}: {}", file_path, e).red()
+            );
+            Err(Box::new(e))
         }
     }
 }
 
-fn handle_function_tool_call(tool_call: &ChatCompletionMessageToolCall) {
-    let arguments = tool_call.function.arguments.as_str();
-    if tool_call.function.name == "Read" {
-        let args_json: Value = serde_json::from_str(arguments).unwrap_or(json!({}));
-        handle_read_function_call(&args_json);
-    } else {
-        eprintln!("Unknown function tool call: {}", tool_call.function.name);
-    }
-}
+fn process_tool_calls(
+    tool_calls: &[ChatCompletionMessageToolCalls],
+) -> Vec<ChatCompletionRequestMessage> {
+    tool_calls
+        .iter()
+        .map(|tool_call| match tool_call {
+            ChatCompletionMessageToolCalls::Function(func_call) => {
+                let func_name: String = func_call.function.name.clone();
+                let func_arguments: String = func_call.function.arguments.to_string();
 
-fn handle_tool_call(tool_call: &ChatCompletionMessageToolCalls) {
-    match tool_call {
-        ChatCompletionMessageToolCalls::Function(func_call) => handle_function_tool_call(func_call),
-        // Handle other tool types here if needed
-        _ => eprintln!("Unsupported tool call type"),
-    }
-}
+                let func_content: Result<String, Box<dyn std::error::Error>> =
+                    match func_name.as_str() {
+                        "Read" => process_read_function(&func_arguments),
+                        _ => {
+                            eprintln!(
+                                "{}",
+                                format!("Unknown function tool call: {}", func_call.function.name)
+                                    .red()
+                            );
+                            Err("Unknown function tool call".into())
+                        }
+                    };
 
-fn handle_choice(choice: &ChatChoice) {
-    match &choice.message.content {
-        Some(content) => println!("{}", content),
-        None => eprintln!("No content in choice"),
-    }
-    match &choice.message.tool_calls {
-        Some(tool_calls) => tool_calls.iter().for_each(handle_tool_call),
-        None => eprintln!("No tool calls in choice"),
-    }
+                func_content.map(|content| ChatCompletionRequestToolMessage {
+                    content: ChatCompletionRequestToolMessageContent::Text(content),
+                    tool_call_id: func_call.id.clone(),
+                })
+            }
+            // Handle other tool types here if needed
+            _ => {
+                eprintln!("{}", "Unsupported tool call type".red());
+                Err("Unsupported tool call type".into())
+            }
+        })
+        .filter(|x| x.is_ok())
+        .map(|x| ChatCompletionRequestMessage::Tool(x.unwrap()))
+        .collect()
 }
 
 #[tokio::main]
@@ -72,13 +88,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let client = _get_client();
 
-    let user_message = ChatCompletionRequestUserMessage {
-        content: ChatCompletionRequestUserMessageContent::Text(args.prompt.clone()),
-        name: None,
-    };
-
-    let mut conversation: Vec<ChatCompletionRequestMessage> =
-        vec![ChatCompletionRequestMessage::User(user_message)];
     let read_tool = ChatCompletionTools::Function(ChatCompletionTool {
         function: FunctionObject {
             name: "Read".to_owned(),
@@ -101,9 +110,24 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             strict: None,
         },
     });
+    let tools = vec![read_tool.clone()];
 
-    let response = _query_assistant(&client, vec![read_tool], conversation.clone()).await?;
-    eprintln!("Response: {}", serde_json::to_string(&response)?);
+    let user_message = ChatCompletionRequestUserMessage {
+        content: ChatCompletionRequestUserMessageContent::Text(args.prompt.clone()),
+        name: None,
+    };
+
+    let mut conversation: Vec<ChatCompletionRequestMessage> =
+        vec![ChatCompletionRequestMessage::User(user_message)];
+
+    // Start: First Query
+    eprintln!(
+        "First Query: {}",
+        serde_json::to_string(&conversation)
+            .unwrap_or_else(|_| "Invalid JSON".to_string())
+            .yellow()
+    );
+    let response = _query_assistant(&client, tools.clone(), conversation.clone()).await?;
 
     conversation.push(ChatCompletionRequestMessage::Assistant(
         ChatCompletionRequestAssistantMessage {
@@ -111,17 +135,62 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         },
     ));
-    eprintln!("Conversation: {}", serde_json::to_string(&conversation)?);
-    eprintln!("Conversation Length: {}", conversation.len());
 
-    // You can use print statements as follows for debugging, they'll be visible when running tests.
-    eprintln!("Logs from your program will appear here!");
+    if response.message.tool_calls.is_none() {
+        _print_conversation(&conversation);
+        return Ok(());
+    }
 
-    handle_choice(&response);
+    if response.message.tool_calls.is_some() {
+        conversation.append(&mut process_tool_calls(
+            response.message.tool_calls.as_ref().unwrap(),
+        ));
+    }
+    // End: First Query
 
-    // TODO: Uncomment the lines below to pass the first stage
-    if let Some(content) = response.message.content.as_ref() {
-        println!("{}", content);
+    // Start: Second Query
+    eprintln!(
+        "Second Query: {}",
+        serde_json::to_string(&conversation)
+            .unwrap_or_else(|_| "Invalid JSON".to_string())
+            .yellow()
+    );
+    let response = _query_assistant(&client, tools.clone(), conversation.clone()).await?;
+
+    conversation.push(ChatCompletionRequestMessage::Assistant(
+        ChatCompletionRequestAssistantMessage {
+            content: match &response.message.content {
+                Some(content_string) => Some(ChatCompletionRequestAssistantMessageContent::Text(
+                    content_string.clone(),
+                )),
+                _ => None,
+            },
+            tool_calls: response.message.tool_calls.clone(),
+            ..Default::default()
+        },
+    ));
+
+    if response.message.tool_calls.is_none() {
+        //_print_conversation(&conversation);
+        //return Ok(());
+    }
+
+    if response.message.tool_calls.is_some() {
+        conversation.append(&mut process_tool_calls(
+            response.message.tool_calls.as_ref().unwrap(),
+        ));
+    }
+    // End: Second Query
+
+    eprintln!(
+        "Done: {}",
+        serde_json::to_string(&conversation)
+            .unwrap_or_else(|_| "Invalid JSON".to_string())
+            .yellow()
+    );
+    if response.message.tool_calls.is_none() {
+        _print_conversation(&conversation);
+        return Ok(());
     }
 
     Ok(())
@@ -132,7 +201,7 @@ fn _get_client() -> Client<OpenAIConfig> {
         .unwrap_or_else(|_| "https://openrouter.ai/api/v1".to_string());
 
     let api_key = env::var("OPENROUTER_API_KEY").unwrap_or_else(|_| {
-        eprintln!("OPENROUTER_API_KEY is not set");
+        eprintln!("{}", "OPENROUTER_API_KEY is not set".red());
         process::exit(1);
     });
 
@@ -148,15 +217,8 @@ async fn _query_assistant(
     tools: Vec<ChatCompletionTools>,
     conversation: Vec<ChatCompletionRequestMessage>,
 ) -> Result<ChatChoice, Box<dyn std::error::Error>> {
-    let is_local = std::env::var("IS_LOCAL")
-        .map(|local| local == "true")
-        .unwrap_or(false);
-
-    let model = if is_local {
-        "z-ai/glm-4.5-air:free"
-    } else {
-        "anthropic/claude-haiku-4.5"
-    };
+    let model = std::env::var("OPENROUTER_MODEL")
+        .unwrap_or_else(|_| "anthropic/claude-haiku-4.5".to_string());
 
     let chat_request = CreateChatCompletionRequest {
         model: model.to_string(),
@@ -168,5 +230,48 @@ async fn _query_assistant(
 
     let response = client.chat().create(chat_request).await?;
 
+    eprintln!(
+        "{}",
+        format!("Response: {}", serde_json::to_string(&response)?).magenta()
+    );
+
     Ok(response.choices[0].clone())
+}
+
+fn _print_conversation(conversation: &[ChatCompletionRequestMessage]) {
+    eprintln!("{}", "Logs from your program will appear here!".red());
+
+    conversation.iter().for_each(|message| match message {
+        ChatCompletionRequestMessage::User(user_msg) => {
+            eprintln!("User: ");
+            match &user_msg.content {
+                ChatCompletionRequestUserMessageContent::Text(content) => eprintln!(" {}", content),
+                _ => eprintln!(" (no content)"),
+            }
+        }
+        ChatCompletionRequestMessage::Assistant(assistant_msg) => {
+            eprintln!(
+                "Assistant: {}",
+                serde_json::to_string(&assistant_msg)
+                    .unwrap_or_else(|_| "Invalid JSON".to_string())
+                    .blue()
+            );
+            match assistant_msg.content.as_ref() {
+                Some(content) => match content {
+                    ChatCompletionRequestAssistantMessageContent::Text(text) => {
+                        eprintln!(" {}", text)
+                    }
+                    ChatCompletionRequestAssistantMessageContent::Array(arr) => {
+                        eprintln!(
+                            " Unhandled: {}",
+                            serde_json::to_string(arr)
+                                .unwrap_or_else(|_| "Invalid JSON".to_string())
+                        )
+                    }
+                },
+                None => println!(" (no content)"),
+            }
+        }
+        _ => (),
+    });
 }

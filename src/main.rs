@@ -1,4 +1,3 @@
-use async_openai::Chat;
 use async_openai::types::chat::{
     ChatChoice, ChatCompletionMessageToolCall, ChatCompletionMessageToolCalls,
     ChatCompletionRequestAssistantMessage, ChatCompletionRequestMessage,
@@ -78,7 +77,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         name: None,
     };
 
-    let conversation: Vec<ChatCompletionRequestMessage> =
+    let mut conversation: Vec<ChatCompletionRequestMessage> =
         vec![ChatCompletionRequestMessage::User(user_message)];
     let read_tool = ChatCompletionTools::Function(ChatCompletionTool {
         function: FunctionObject {
@@ -104,17 +103,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     });
 
     let response = _query_assistant(&client, vec![read_tool], conversation.clone()).await?;
-    eprintln!("{}", serde_json::to_string(&response)?);
+    eprintln!("Response: {}", serde_json::to_string(&response)?);
 
-    let conversation2 = conversation
-        .clone()
-        .push(ChatCompletionRequestMessage::Assistant(
-            ChatCompletionRequestAssistantMessage {
-                tool_calls: response.message.tool_calls.clone(),
-                ..Default::default()
-            },
-        ));
-    eprintln!("{}", serde_json::to_string(&conversation2)?);
+    conversation.push(ChatCompletionRequestMessage::Assistant(
+        ChatCompletionRequestAssistantMessage {
+            tool_calls: response.message.tool_calls.clone(),
+            ..Default::default()
+        },
+    ));
+    eprintln!("Conversation: {}", serde_json::to_string(&conversation)?);
+    eprintln!("Conversation Length: {}", conversation.len());
 
     // You can use print statements as follows for debugging, they'll be visible when running tests.
     eprintln!("Logs from your program will appear here!");

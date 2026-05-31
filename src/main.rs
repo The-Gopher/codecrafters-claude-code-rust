@@ -41,6 +41,22 @@ fn process_read_function(arguments: &str) -> Result<String, Box<dyn std::error::
     }
 }
 
+fn process_write_function(arguments: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let args_json: Value = serde_json::from_str(arguments)?;
+    let file_path = args_json["file_path"].as_str().unwrap_or("unknown");
+    let content = args_json["content"].as_str().unwrap_or("");
+    match std::fs::write(file_path, content) {
+        Ok(_) => Ok(format!("Successfully wrote to file {}", file_path)),
+        Err(e) => {
+            eprintln!(
+                "{}",
+                format!("Error writing to file {}: {}", file_path, e).red()
+            );
+            Err(Box::new(e))
+        }
+    }
+}
+
 fn process_tool_calls(
     tool_calls: &[ChatCompletionMessageToolCalls],
 ) -> Vec<ChatCompletionRequestMessage> {
@@ -54,6 +70,7 @@ fn process_tool_calls(
                 let func_content: Result<String, Box<dyn std::error::Error>> =
                     match func_name.as_str() {
                         "Read" => process_read_function(&func_arguments),
+                        "Write" => process_write_function(&func_arguments),
                         _ => {
                             eprintln!(
                                 "{}",
@@ -110,7 +127,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             strict: None,
         },
     });
-    let tools = vec![read_tool.clone()];
+    let write_tool = ChatCompletionTools::Function(ChatCompletionTool {
+        function: FunctionObject {
+            name: "Write".to_owned(),
+            description: Some("Write content to a file".to_string()),
+            parameters: json!({
+              "type": "object",
+              "required": [
+                "file_path",
+                "content"
+              ],
+              "properties": {
+                "file_path": {
+                  "type": "string",
+                  "description": "The path of the file to write to"
+                },
+                "content": {
+                  "type": "string",
+                  "description": "The content to write to the file"
+                }
+              }
+            })
+            .into(),
+            strict: None,
+        },
+    });
+    let tools = vec![read_tool.clone(), write_tool.clone()];
 
     let user_message = ChatCompletionRequestUserMessage {
         content: ChatCompletionRequestUserMessageContent::Text(args.prompt.clone()),

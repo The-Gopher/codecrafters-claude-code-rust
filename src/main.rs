@@ -138,6 +138,10 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         conversation.push(ChatCompletionRequestMessage::Assistant(
             ChatCompletionRequestAssistantMessage {
                 tool_calls: response.message.tool_calls.clone(),
+                content: response
+                    .message
+                    .content
+                    .map(|content| ChatCompletionRequestAssistantMessageContent::Text(content)),
                 ..Default::default()
             },
         ));
@@ -161,6 +165,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             break;
         }
     }
+
+    eprintln!(
+        "Full Conversation: {}",
+        serde_json::to_string(&conversation)?.yellow()
+    );
 
     Ok(())
 }
@@ -223,7 +232,8 @@ fn _print_conversation(conversation: &[ChatCompletionRequestMessage]) {
             match assistant_msg.content.as_ref() {
                 Some(content) => match content {
                     ChatCompletionRequestAssistantMessageContent::Text(text) => {
-                        eprintln!(" {}", text)
+                        eprintln!(" {}", text);
+                        println!("{}", text)
                     }
                     ChatCompletionRequestAssistantMessageContent::Array(arr) => {
                         eprintln!(
@@ -233,7 +243,7 @@ fn _print_conversation(conversation: &[ChatCompletionRequestMessage]) {
                         )
                     }
                 },
-                None => println!(" (no content)"),
+                None => eprintln!(" (no content)"),
             }
         }
         _ => (),

@@ -1,1 +1,2 @@
-fooxaif5eik1oot2iaP8
+expiration_age = '100d'
+color = 'red'

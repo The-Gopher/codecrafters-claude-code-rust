@@ -120,7 +120,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut conversation: Vec<ChatCompletionRequestMessage> =
         vec![ChatCompletionRequestMessage::User(user_message)];
 
-    for loop_idx in 1..10 {
+    for loop_idx in 1..100 {
         eprintln!(
             "Query {}: {}",
             loop_idx,

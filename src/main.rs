@@ -141,6 +141,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 content: response
                     .message
                     .content
+                    .clone()
                     .map(|content| ChatCompletionRequestAssistantMessageContent::Text(content)),
                 ..Default::default()
             },
@@ -161,7 +162,12 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 "{}",
                 "Model finished with reason 'stop', ending conversation loop.".green()
             );
-            _print_conversation(&conversation);
+            let content = response
+                .message
+                .content
+                .unwrap_or(" (no content)".to_string());
+            println!("{}", content);
+            // _print_conversation(&conversation);
             break;
         }
     }

@@ -15,6 +15,30 @@ struct Args {
     prompt: String,
 }
 
+fn process_bash_command(arguments: &str) -> Result<String, Box<dyn std::error::Error>> {
+    let args_json: Value = serde_json::from_str(arguments)?;
+    let command = args_json["command"].as_str().unwrap_or("");
+    let output = std::process::Command::new("sh")
+        .arg("-c")
+        .arg(command)
+        .output()?;
+
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).to_string())
+    } else {
+        eprintln!(
+            "{}",
+            format!(
+                "Error executing command '{}': {}",
+                command,
+                String::from_utf8_lossy(&output.stderr)
+            )
+            .red()
+        );
+        Err("Command execution failed".into())
+    }
+}
+
 fn process_read_function(arguments: &str) -> Result<String, Box<dyn std::error::Error>> {
     let args_json: Value = serde_json::from_str(arguments)?;
     let file_path = args_json["file_path"].as_str().unwrap_or("unknown");
@@ -71,6 +95,7 @@ fn process_tool_calls(
                     match func_name.as_str() {
                         "Read" => process_read_function(&func_arguments),
                         "Write" => process_write_function(&func_arguments),
+                        "Bash" => process_bash_command(&func_arguments),
                         _ => {
                             eprintln!(
                                 "{}",
@@ -152,7 +177,25 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
             strict: None,
         },
     });
-    let tools = vec![read_tool.clone(), write_tool.clone()];
+    let bash_tool = ChatCompletionTools::Function(ChatCompletionTool {
+        function: FunctionObject {
+            name: "Bash".to_owned(),
+            description: Some("Execute a shell command".to_string()),
+            parameters: json!({
+              "type": "object",
+              "required": ["command"],
+              "properties": {
+                "command": {
+                  "type": "string",
+                  "description": "The bash command to execute"
+                }
+              }
+            })
+            .into(),
+            strict: None,
+        },
+    });
+    let tools = vec![read_tool.clone(), write_tool.clone(), bash_tool.clone()];
 
     let user_message = ChatCompletionRequestUserMessage {
         content: ChatCompletionRequestUserMessageContent::Text(args.prompt.clone()),

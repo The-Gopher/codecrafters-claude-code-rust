@@ -120,77 +120,46 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut conversation: Vec<ChatCompletionRequestMessage> =
         vec![ChatCompletionRequestMessage::User(user_message)];
 
-    // Start: First Query
-    eprintln!(
-        "First Query: {}",
-        serde_json::to_string(&conversation)
-            .unwrap_or_else(|_| "Invalid JSON".to_string())
-            .yellow()
-    );
-    let response = _query_assistant(&client, tools.clone(), conversation.clone()).await?;
+    for loop_idx in 1..10 {
+        eprintln!(
+            "Query {}: {}",
+            loop_idx,
+            serde_json::to_string(&conversation)
+                .unwrap_or_else(|_| "Invalid JSON".to_string())
+                .yellow()
+        );
+        let response = _query_assistant(&client, tools.clone(), conversation.clone()).await?;
+        eprintln!(
+            "Response {}: {}",
+            loop_idx,
+            format!("{}", serde_json::to_string(&response)?).magenta()
+        );
 
-    conversation.push(ChatCompletionRequestMessage::Assistant(
-        ChatCompletionRequestAssistantMessage {
-            tool_calls: response.message.tool_calls.clone(),
-            ..Default::default()
-        },
-    ));
-
-    if response.message.tool_calls.is_none() {
-        _print_conversation(&conversation);
-        return Ok(());
-    }
-
-    if response.message.tool_calls.is_some() {
-        conversation.append(&mut process_tool_calls(
-            response.message.tool_calls.as_ref().unwrap(),
-        ));
-    }
-    // End: First Query
-
-    // Start: Second Query
-    eprintln!(
-        "Second Query: {}",
-        serde_json::to_string(&conversation)
-            .unwrap_or_else(|_| "Invalid JSON".to_string())
-            .yellow()
-    );
-    let response = _query_assistant(&client, tools.clone(), conversation.clone()).await?;
-
-    conversation.push(ChatCompletionRequestMessage::Assistant(
-        ChatCompletionRequestAssistantMessage {
-            content: match &response.message.content {
-                Some(content_string) => Some(ChatCompletionRequestAssistantMessageContent::Text(
-                    content_string.clone(),
-                )),
-                _ => None,
+        conversation.push(ChatCompletionRequestMessage::Assistant(
+            ChatCompletionRequestAssistantMessage {
+                tool_calls: response.message.tool_calls.clone(),
+                ..Default::default()
             },
-            tool_calls: response.message.tool_calls.clone(),
-            ..Default::default()
-        },
-    ));
-
-    if response.message.tool_calls.is_none() {
-        //_print_conversation(&conversation);
-        //return Ok(());
-    }
-
-    if response.message.tool_calls.is_some() {
-        conversation.append(&mut process_tool_calls(
-            response.message.tool_calls.as_ref().unwrap(),
         ));
-    }
-    // End: Second Query
 
-    eprintln!(
-        "Done: {}",
-        serde_json::to_string(&conversation)
-            .unwrap_or_else(|_| "Invalid JSON".to_string())
-            .yellow()
-    );
-    if response.message.tool_calls.is_none() {
-        _print_conversation(&conversation);
-        return Ok(());
+        if response.message.tool_calls.is_some() {
+            conversation.append(&mut process_tool_calls(
+                response.message.tool_calls.as_ref().unwrap(),
+            ));
+        }
+
+        if response
+            .finish_reason
+            .map(|reason| reason == FinishReason::Stop)
+            .unwrap_or(false)
+        {
+            eprintln!(
+                "{}",
+                "Model finished with reason 'stop', ending conversation loop.".green()
+            );
+            _print_conversation(&conversation);
+            break;
+        }
     }
 
     Ok(())
@@ -229,11 +198,6 @@ async fn _query_assistant(
     };
 
     let response = client.chat().create(chat_request).await?;
-
-    eprintln!(
-        "{}",
-        format!("Response: {}", serde_json::to_string(&response)?).magenta()
-    );
 
     Ok(response.choices[0].clone())
 }
